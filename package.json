@@ -6,6 +6,7 @@
     "dev": "concurrently -k \"tsx watch server/src/main.ts\" \"vite --configLoader runner\"",
     "start": "tsx server/src/main.ts",
     "build": "tsc --noEmit && vite build --configLoader runner",
+    "test:city": "tsx scripts/verify-city.ts",
     "test": "vitest run --configLoader runner",
     "db:init": "tsx server/src/db/cli.ts init",
     "db:seed": "tsx server/src/db/cli.ts seed",

@@ -1,6 +1,6 @@
 import { test, expect } from "vitest";
-import { small } from "../../server/src/db/seed";
-import { parse, split } from "../../shared/model";
+import { large, small } from "../../server/src/db/seed";
+import { firstTierLine, parse, split } from "../../shared/model";
 import { simulate } from "../../server/src/domain/admission/engine";
 import { open, save, read } from "../../server/src/repositories/store";
 import { execute, start } from "../../server/src/services/run";
@@ -8,6 +8,38 @@ import { execute, start } from "../../server/src/services/run";
 test("名额取整、无自招与统招余数", () => {
   expect(split(19, true)).toEqual({ first: 1, second: 9, third: 9 });
   expect(split(19, false)).toEqual({ first: 0, second: 9, third: 10 });
+});
+test("即使总计划配平也拒绝错误比例，允许无自招及小样例一席", () => {
+  const d = large();
+  const first = d.plans.find((p) => p.id === "H0Z")!;
+  const third = d.plans.find((p) => p.id === "H0T")!;
+  first.quota++;
+  third.quota--;
+  expect(() => parse(d)).toThrow(/10%/);
+  first.quota--;
+  const second = d.plans.find((p) => p.id === "H0M0")!;
+  second.quota++;
+  d.schools[0].second++;
+  expect(() => parse(d)).toThrow(/50%/);
+  expect(parse(small).schools).toEqual(small.schools);
+  const noAuto = structuredClone(small);
+  noAuto.plans = noAuto.plans.filter((p) => p.batch !== 1);
+  noAuto.plans.find((p) => p.id === "B3")!.quota++;
+  noAuto.qualifications = [];
+  noAuto.preferences = noAuto.preferences.filter((p) => p.batch !== 1);
+  expect(parse(noAuto)).toEqual(noAuto);
+});
+test("第一梯度人数向上取整，分界同分全部入档，原顺序不变", () => {
+  const students = small.students
+    .slice(0, 11)
+    .map((s, i) => ({ ...s, score: i === 10 ? 780 : i < 2 ? 740 : 600 }));
+  const before = structuredClone(students);
+  const G1 = firstTierLine(students);
+  expect(G1).toBe(740);
+  expect(students.filter((s) => s.score >= G1)).toHaveLength(3);
+  expect(students).toEqual(before);
+  expect(firstTierLine(students.slice(1))).toBe(780);
+  expect(() => firstTierLine([])).toThrow(/考生/);
 });
 /** 去掉晴川二批额度，确保无人填报时也不会新增统招席位。 */
 function singleSeat() {

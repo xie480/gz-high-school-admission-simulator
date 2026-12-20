@@ -1,149 +1,196 @@
-import { useState } from "react";
-import type { Run } from "../api";
-import { Logs } from "../components/common";
-/** 从原快照选择一条志愿，在两栏展示修改及其实际影响。 */
+import { useEffect, useMemo, useState } from "react";
+import { titles } from "../../../shared/model";
+import type { RunOverview, StudentView } from "../api";
+import { useRemote } from "../api/remote";
+import { RemoteLogs } from "../components/RemoteLogs";
+
+/** 按考号加载志愿和日志，支持从基准快照重新模拟。 */
 export function Compare({
   r,
   after,
+  disabled,
   submit,
 }: {
-  r: Run;
-  after?: Run;
+  r: RunOverview;
+  after?: RunOverview;
+  disabled?: boolean;
   submit: (value: unknown) => void;
 }) {
-  const prefs = r.data.preferences;
-  const cases = ["S01", "S02"].map((id) =>
-    r.demo ? prefs.findIndex((p) => p.student === id && p.batch === 3) : -1,
+  const label = after?.label?.match(/^([a-zA-Z0-9_-]+) · 第([1-4])批$/);
+  const initial = label
+    ? { student: label[1], batch: Number(label[2]) }
+    : r.demo
+      ? { student: "S02", batch: 3 }
+      : r.firstPreference;
+  const [student, choose] = useState(initial?.student ?? "");
+  const [typed, type] = useState(initial?.student ?? "");
+  const [batch, setBatch] = useState(initial?.batch ?? 1);
+  const [value, input] = useState("");
+  const source = useRemote<StudentView>(
+    student ? "simulations/" + r.id + "/students/" + student : null,
   );
-  const changed = after
-    ? prefs.findIndex(
-        (p, i) => p.choices.join() !== after.data.preferences[i].choices.join(),
-      )
-    : -1;
-  const [i, set] = useState(
-    changed >= 0 ? changed : cases[1] >= 0 ? cases[1] : 0,
+  const matchesAfter =
+    !!after && label?.[1] === student && Number(label?.[2]) === batch;
+  const changed = useRemote<StudentView>(
+    matchesAfter ? "simulations/" + after!.id + "/students/" + student : null,
   );
-  const p = prefs[i];
-  const [value, input] = useState(
-    after?.data.preferences[i]?.choices.join(",") ??
-      (cases[1] === i ? "A,B" : (p?.choices.join(",") ?? "")),
-  );
-  if (!p) return <p>此运行没有志愿，请先录入志愿。</p>;
-  const student = p.student;
-  const schools = r.data.schools.filter((s) =>
-    r.plans.some((a) => a.school === s.id && a.batch === p.batch),
-  );
+  const pref = source.value?.preferences.find((p) => p.batch === batch);
+  useEffect(() => {
+    if (source.value?.preferences.length && !pref)
+      setBatch(source.value.preferences[0].batch);
+  }, [source.value, pref]);
+  useEffect(() => {
+    if (!pref) return;
+    const revised = matchesAfter
+      ? changed.value?.preferences.find((p) => p.batch === batch)
+      : undefined;
+    const example =
+      r.demo && batch === 3 && student === "S02"
+        ? "A,B"
+        : r.demo && batch === 3 && student === "S01"
+          ? "A"
+          : pref.choices.join(",");
+    input(revised?.choices.join(",") ?? example);
+  }, [pref, batch, student, matchesAfter, changed.value, r.demo]);
+  const schools = useMemo(() => {
+    const allowed = new Set(r.available[batch] ?? []);
+    return r.data.schools.filter((s) => allowed.has(s.id));
+  }, [r.available, r.data.schools, batch]);
+  function select(id: string, b: number) {
+    choose(id);
+    type(id);
+    setBatch(b);
+  }
   return (
     <>
-      {cases.every((n) => n >= 0) && (
+      {r.demo && (
         <div className="bar">
-          {["S01 · 第四批录取", "S02 · 高分滑档"].map((t, j) => (
-            <button
-              key={t}
-              className={i === cases[j] ? "active" : ""}
-              onClick={() => {
-                set(cases[j]);
-                input(j ? "A,B" : "A");
-              }}
-            >
-              {t}
-            </button>
-          ))}
+          <button
+            className={student === "S01" && batch === 3 ? "active" : ""}
+            onClick={() => select("S01", 3)}
+          >
+            S01 · 第四批录取
+          </button>
+          <button
+            className={student === "S02" && batch === 3 ? "active" : ""}
+            onClick={() => select("S02", 3)}
+          >
+            S02 · 高分滑档
+          </button>
         </div>
       )}
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          submit({
-            student,
-            batch: p.batch,
-            choices: value.trim().split(/[,，\s]+/),
-          });
+          select(typed.trim(), 1);
         }}
       >
         <label>
-          考生与批次
-          <select
-            value={i}
-            onChange={(e) => {
-              const j = Number(e.target.value);
-              set(j);
-              input(prefs[j].choices.join(","));
-            }}
-          >
-            {prefs.map((pref, j) => (
-              <option key={j} value={j}>
-                {pref.student} · 第 {pref.batch} 批 · {pref.choices.join(" → ")}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          新志愿（高中编号，逗号分隔）
+          考号
           <input
             required
-            value={value}
-            onChange={(e) => input(e.target.value)}
+            pattern="[a-zA-Z0-9_-]+"
+            value={typed}
+            onChange={(e) => type(e.target.value)}
           />
         </label>
-        <button className="primary">调整志愿并重跑</button>
-        <small>
-          可选学校　{schools.map((s) => s.id + " " + s.name).join("　")}
-        </small>
+        <button>载入考生</button>
       </form>
-      {i === cases[1] &&
-        p.choices.join() === "B,A" &&
-        r.results.find((s) => s.id === "S03")?.admission?.plan === "A3" && (
-          <p className="note">
-            S02 与 S03 同在第二梯度。S03 以 690
-            分第一志愿拿到晴川唯一统招名额，718 分的 S02
-            第一志愿星澜已满，轮到第二志愿时晴川也已满。
-          </p>
-        )}
-      <div className="pair">
-        {[r, changed === i ? after : undefined].map((run, j) => {
-          const s = run?.results.find((s) => s.id === student);
-          return (
-            <section key={j}>
-              <h2>
-                {j ? "调整后" : "调整前"} {run && "#" + run.id}
-              </h2>
-              {run && s ? (
-                <>
-                  <p>
-                    {student} · {s.score} 分 · 第 {p.batch} 批　
-                    {run.data.preferences[i].choices.join(" → ")}
+      {source.error ? (
+        <p role="alert" className="alert">
+          {source.error}
+        </p>
+      ) : !source.value ? (
+        <p>{student ? "正在加载考生…" : "请选择考生。"}</p>
+      ) : (
+        <>
+          <label>
+            批次
+            <select
+              value={batch}
+              onChange={(e) => setBatch(Number(e.target.value))}
+            >
+              {source.value.preferences.map((p) => (
+                <option key={p.batch} value={p.batch}>
+                  第 {p.batch} 批 · {titles[p.batch]}
+                </option>
+              ))}
+            </select>
+          </label>
+          {!pref ? (
+            <p>该批次没有志愿。</p>
+          ) : (
+            <>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  submit({
+                    student,
+                    batch,
+                    choices: value.trim().split(/[,，\s]+/),
+                  });
+                }}
+              >
+                <label>
+                  新志愿（高中编号，逗号分隔）
+                  <input
+                    required
+                    value={value}
+                    onChange={(e) => input(e.target.value)}
+                  />
+                </label>
+                <button className="primary" disabled={disabled}>
+                  调整志愿并重跑
+                </button>
+                <small>
+                  可选学校　{schools.map((s) => s.id + " " + s.name).join("　")}
+                </small>
+              </form>
+              {r.demo &&
+                student === "S02" &&
+                batch === 3 &&
+                pref.choices.join() === "B,A" && (
+                  <p className="note">
+                    S02 与 S03 同在第二梯度。S03 以 690
+                    分第一志愿拿到晴川唯一统招名额，718 分的 S02
+                    第一志愿星澜已满，轮到第二志愿时晴川也已满。
                   </p>
-                  <h3>
-                    {s.destination}{" "}
-                    {s.admission && "· 第 " + s.admission.batch + " 批"}
-                  </h3>
-                  {run.logs
-                    .filter((l) => l.student === student)
-                    .map((l) => (
-                      <p key={l.sequence}>
-                        第 {l.batch} 批 · 志愿 {l.choice} · {l.school}　
-                        <strong>{l.reason}</strong>　余额 {l.before ?? "无"} →{" "}
-                        {l.after ?? "无"}
+                )}
+              <div className="pair">
+                <section>
+                  <h2>调整前 #{r.id}</h2>
+                  <p>
+                    {student} · {source.value.result.score} 分 · 第 {batch} 批　
+                    {pref.choices.join(" → ")}
+                  </p>
+                  <h3>{source.value.result.destination}</h3>
+                  <RemoteLogs run={r} student={student} />
+                </section>
+                <section>
+                  <h2>调整后 {matchesAfter && "#" + after!.id}</h2>
+                  {matchesAfter && after && changed.value ? (
+                    <>
+                      <p>
+                        {student} · {changed.value.result.score} 分 · 第 {batch}{" "}
+                        批　
+                        {changed.value.preferences
+                          .find((p) => p.batch === batch)
+                          ?.choices.join(" → ")}
                       </p>
-                    ))}
-                </>
-              ) : (
-                <p>等待重跑</p>
-              )}
-            </section>
-          );
-        })}
-      </div>
-      <h2>原运行 · 同批竞争顺序</h2>
-      <Logs
-        r={{
-          ...r,
-          logs: r.logs.filter(
-            (l) => l.batch === p.batch && p.choices.includes(l.school),
-          ),
-        }}
-      />
+                      <h3>{changed.value.result.destination}</h3>
+                      <RemoteLogs run={after} student={student} />
+                    </>
+                  ) : (
+                    <p>{changed.error || "等待重跑"}</p>
+                  )}
+                </section>
+              </div>
+              <h2>原运行 · 同批竞争顺序</h2>
+              <RemoteLogs run={r} batch={batch} schools={pref.choices} />
+            </>
+          )}
+        </>
+      )}
     </>
   );
 }

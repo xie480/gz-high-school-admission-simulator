@@ -30,11 +30,15 @@ test("实际 HTTP 请求、事务回滚、冻结输入、对照与重置", async
   try {
     await call("demo/seed", {});
     await call("demo/seed", {}, 409);
+    await call("demo/city", {}, 400);
     await call("dataset/import", { ...small, schools: [] }, 400);
     expect(await (await call("dataset")).json()).toEqual(small);
     await call("simulations", {}, 201);
     await call("simulations", {}, 201);
-    await call("simulations/1/next-batch", {});
+    await call("simulations/1/next-batch", { expectedBatch: 1 });
+    await call("simulations/1/next-batch", { expectedBatch: 1 }, 409);
+    await call("simulations/1/run-all", { expectedBatch: 1 }, 409);
+    await call("simulations/1/next-batch", { expectedBatch: 0 }, 400);
     expect(read(db, 1).currentBatch).toBe(2);
     const changed = structuredClone(small);
     changed.students[0].name = "变更";

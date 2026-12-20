@@ -1,27 +1,51 @@
-import { useState } from "react";
-import { Logs, Plans, Table, percent } from "../components/common";
-import type { Run } from "../api";
+import { useEffect, useState } from "react";
+import { Pagination, Plans, Table, percent } from "../components/common";
+import { RemoteLogs } from "../components/RemoteLogs";
+import type { ResultRow, RunOverview, StudentView } from "../api";
+import { queryPath, useRemote } from "../api/remote";
 import { batches } from "../../../shared/model";
-/** 按录取目标过滤历史名单，并可查看未录取者的逐轮原因。 */
-export function Results({ r }: { r: Run }) {
+
+function useDebounced(value: string) {
+  const [settled, set] = useState(value);
+  useEffect(() => {
+    const timer = setTimeout(() => set(value), 250);
+    return () => clearTimeout(timer);
+  }, [value]);
+  return settled;
+}
+/** 录取名单和原因按需分页，筛选条件交给服务端处理。 */
+export function Results({ r }: { r: RunOverview }) {
   const [tab, set] = useState(0);
   const [student, choose] = useState("");
   const [search, query] = useState("");
   const [filters, change] = useState(["", "", "", ""]);
-  const [batch, school, middle, plan] = filters;
-  const list = r.results.filter(
-    (s) =>
-      (s.id + s.name).toLowerCase().includes(search.toLowerCase()) &&
-      (!batch ||
-        (batch === "未录取"
-          ? !s.admission
-          : String(s.admission?.batch) === batch)) &&
-      (!school || s.admission?.school === school) &&
-      (!middle || s.middle === middle) &&
-      (!plan || s.admission?.plan === plan),
+  const [offset, setOffset] = useState(0);
+  const [schoolSearch, setSchoolSearch] = useState("");
+  const settledSearch = useDebounced(search);
+  const settledPlan = useDebounced(filters[3]);
+  const [batch, school, middle] = filters;
+  const path = queryPath("simulations/" + r.id + "/results/page", {
+    search: settledSearch,
+    batch,
+    school,
+    middle,
+    plan: settledPlan,
+    offset,
+    limit: 25,
+  });
+  const list = useRemote<{ items: ResultRow[]; total: number }>(
+    tab === 0 ? path : null,
+  );
+  const selected = useRemote<StudentView>(
+    student
+      ? "simulations/" + r.id + "/students/" + encodeURIComponent(student)
+      : null,
   );
   const info = r.summary;
-  const selected = r.results.find((s) => s.id === student);
+  function resetPage() {
+    setOffset(0);
+    choose("");
+  }
   return (
     <>
       <div className="metrics">
@@ -39,22 +63,67 @@ export function Results({ r }: { r: Run }) {
       </div>
       <div className="bar result-tools">
         <div className="tabs">
-          {["录取名单", "计划统计与结转", "投档日志"].map((t, i) => (
-            <button
-              key={t}
-              className={tab === i ? "active" : ""}
-              onClick={() => set(i)}
-            >
-              {t}
-            </button>
-          ))}
+          {["录取名单", "计划统计与结转", "投档日志", "高中汇总"].map(
+            (t, i) => (
+              <button
+                key={t}
+                className={tab === i ? "active" : ""}
+                onClick={() => set(i)}
+              >
+                {t}
+              </button>
+            ),
+          )}
         </div>
         <a className="push" href={"/api/simulations/" + r.id + "/export.csv"}>
           导出全部 CSV ↓
         </a>
       </div>
       <div className="result-panel" key={tab}>
-        {tab === 1 ? (
+        {tab === 3 ? (
+          <>
+            <div className="bar">
+              <h2>高中整体录取情况</h2>
+              <input
+                className="push"
+                placeholder="搜索高中编号或名称"
+                aria-label="搜索高中编号或名称"
+                value={schoolSearch}
+                onChange={(e) => setSchoolSearch(e.target.value)}
+              />
+            </div>
+            <p className="note">
+              按各校初始总计划计算完成率，校内结转只调整批次余额。最低分取该校所有已录取考生的最低总分。
+            </p>
+            <Table
+              key={schoolSearch}
+              head={[
+                "高中编号",
+                "学校",
+                "总计划",
+                "录取人数",
+                "剩余名额",
+                "完成率",
+                "全校最低分",
+              ]}
+              rows={r.schoolStats
+                .filter((s) =>
+                  (s.id + " " + s.name)
+                    .toLowerCase()
+                    .includes(schoolSearch.trim().toLowerCase()),
+                )
+                .map((s) => [
+                  s.id,
+                  s.name,
+                  s.quota,
+                  s.count,
+                  s.remaining,
+                  percent(s.rate),
+                  s.minimum,
+                ])}
+            />
+          </>
+        ) : tab === 1 ? (
           <>
             <h2>已运行批次</h2>
             <Table
@@ -88,108 +157,148 @@ export function Results({ r }: { r: Run }) {
             <Plans r={r} />
           </>
         ) : tab === 2 ? (
-          <Logs r={r} />
+          <RemoteLogs run={r} />
         ) : (
           <>
             <div className="filters">
               <input
                 placeholder="搜索考号或姓名"
                 value={search}
-                onChange={(e) => query(e.target.value)}
+                onChange={(e) => {
+                  query(e.target.value);
+                  resetPage();
+                }}
               />
-              {["批次", "高中", "初中", "计划"].map((title, i) => (
+              {[
+                batches
+                  .map((n) => ({ id: String(n), name: "第 " + n + " 批" }))
+                  .concat({ id: "未录取", name: "未录取" }),
+                r.data.schools,
+                r.data.middles,
+              ].map((options, i) => (
                 <select
-                  key={title}
-                  aria-label={title}
+                  key={i}
+                  aria-label={["批次", "高中", "初中"][i]}
                   value={filters[i]}
-                  onChange={(e) =>
+                  onChange={(e) => {
                     change(
                       filters.map((f, j) => (i === j ? e.target.value : f)),
-                    )
-                  }
+                    );
+                    resetPage();
+                  }}
                 >
-                  <option value="">全部{title}</option>
-                  {[
-                    ...[
-                      batches
-                        .map((n) => ({
-                          id: String(n),
-                          name: "第 " + n + " 批",
-                        }))
-                        .concat({ id: "未录取", name: "未录取" }),
-                      r.data.schools,
-                      r.data.middles,
-                      r.plans.map((p) => ({ id: p.id, name: p.id })),
-                    ][i],
-                  ].map((o) => (
+                  <option value="">全部{["批次", "高中", "初中"][i]}</option>
+                  {options.map((o) => (
                     <option key={o.id} value={o.id}>
                       {o.name}
                     </option>
                   ))}
                 </select>
               ))}
+              <input
+                aria-label="计划编号"
+                placeholder="输入计划编号"
+                value={filters[3]}
+                onChange={(e) => {
+                  change(filters.map((f, i) => (i === 3 ? e.target.value : f)));
+                  resetPage();
+                }}
+              />
               <button
                 onClick={() => {
                   query("");
                   change(["", "", "", ""]);
-                  choose("");
+                  resetPage();
                 }}
               >
                 清除筛选
               </button>
-              <small>共 {list.length} 人</small>
+              <small>共 {list.value?.total ?? "…"} 人</small>
             </div>
-            {selected && (
+            {student && (
               <section className="inset">
                 <div className="bar">
                   <h2>
-                    {student} · {selected.name} · {selected.score} 分 →{" "}
-                    {selected.destination}
+                    {student}
+                    {selected.value &&
+                      " · " +
+                        selected.value.result.name +
+                        " · " +
+                        selected.value.result.score +
+                        " 分 → " +
+                        selected.value.result.destination}
                   </h2>
                   <button className="push" onClick={() => choose("")}>
                     收起
                   </button>
                 </div>
-                <Logs r={r} student={student} />
+                {selected.error ? (
+                  <p role="alert" className="alert">
+                    {selected.error}
+                  </p>
+                ) : selected.value ? (
+                  <RemoteLogs
+                    run={r}
+                    student={student}
+                    preferences={selected.value.preferences}
+                  />
+                ) : (
+                  <p>正在加载考生…</p>
+                )}
               </section>
             )}
-            <Table
-              key={search + filters.join("/")}
-              head={[
-                "考号",
-                "姓名",
-                "初中",
-                "总分",
-                "同分序号",
-                "梯度",
-                "去向",
-                "批次",
-                "计划",
-                "志愿",
-                "操作",
-              ]}
-              rows={list.map((s) => [
-                s.id,
-                s.name,
-                s.middleName,
-                s.score,
-                s.tie,
-                s.level,
-                <strong>{s.destination}</strong>,
-                s.admission?.batch,
-                s.admission?.plan,
-                s.admission?.choice,
-                <button
-                  className="link"
-                  onClick={() => {
-                    choose(s.id);
-                    window.scrollTo(0, 0);
-                  }}
-                >
-                  查看原因
-                </button>,
-              ])}
-            />
+            {list.error ? (
+              <p role="alert" className="alert">
+                {list.error}
+              </p>
+            ) : !list.value ? (
+              <p>正在加载名单…</p>
+            ) : (
+              <>
+                <Table
+                  head={[
+                    "考号",
+                    "姓名",
+                    "初中",
+                    "总分",
+                    "同分序号",
+                    "梯度",
+                    "去向",
+                    "批次",
+                    "计划",
+                    "志愿",
+                    "操作",
+                  ]}
+                  rows={list.value.items.map((s) => [
+                    s.id,
+                    s.name,
+                    s.middleName,
+                    s.score,
+                    s.tie,
+                    s.level,
+                    <strong>{s.destination}</strong>,
+                    s.admission?.batch,
+                    s.admission?.plan,
+                    s.admission?.choice,
+                    <button
+                      className="link"
+                      onClick={() => {
+                        choose(s.id);
+                        window.scrollTo(0, 0);
+                      }}
+                    >
+                      查看原因
+                    </button>,
+                  ])}
+                />
+                <Pagination
+                  offset={offset}
+                  limit={25}
+                  total={list.value.total}
+                  change={setOffset}
+                />
+              </>
+            )}
           </>
         )}
       </div>

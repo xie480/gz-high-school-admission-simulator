@@ -292,6 +292,13 @@ form,
 .setup input {
   flex: 1 1 150px;
 }
+.setup .bar + button {
+  margin-top: 12px;
+  width: 100%;
+}
+.note + .scroll {
+  margin-top: 16px;
+}
 .tabs {
   gap: 4px;
   padding: 5px;

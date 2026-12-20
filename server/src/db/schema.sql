@@ -29,7 +29,9 @@ CREATE TABLE IF NOT EXISTS run_plan_states(
 );
 CREATE TABLE IF NOT EXISTS processing_logs(
  run_id INTEGER NOT NULL REFERENCES simulation_runs(id) ON DELETE CASCADE,
- body TEXT NOT NULL, sequence INTEGER AS (body ->> '$.sequence'), UNIQUE(run_id,sequence)
+ body TEXT NOT NULL, sequence INTEGER AS (body ->> '$.sequence'),
+ student_id TEXT NOT NULL, batch_number INTEGER NOT NULL, school_id TEXT NOT NULL,
+ UNIQUE(run_id,sequence)
 );
 CREATE TABLE IF NOT EXISTS carryover_logs(
  run_id INTEGER NOT NULL REFERENCES simulation_runs(id) ON DELETE CASCADE,

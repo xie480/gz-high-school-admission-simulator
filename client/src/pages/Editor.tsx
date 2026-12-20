@@ -1,12 +1,13 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { api, type Task } from "../api";
-import { Table } from "../components/common";
+import { PagedTable, Table } from "../components/common";
 import {
   schema,
   issues,
   labels,
   parse,
   split,
+  firstTierLine,
   type Data,
 } from "../../../shared/model";
 const fields = {
@@ -47,7 +48,23 @@ export function Editor({
   const [error, warn] = useState("");
   const [search, query] = useState("");
   const rows: Row[] = group === "rules" ? [d.rules] : d[group];
-  const errors = issues(d);
+  const errors = useMemo(() => issues(d), [d]);
+  const indices = useMemo(() => {
+    const matched: number[] = [];
+    for (let i = 0; i < rows.length; i++)
+      if (!search || Object.values(rows[i]).join(" ").includes(search))
+        matched.push(i);
+    return matched;
+  }, [rows, search]);
+  const planTotals = useMemo(() => {
+    const totals = new Map<string, number[]>();
+    for (const p of d.plans) {
+      const counts = totals.get(p.school) ?? [0, 0, 0, 0];
+      counts[p.batch - 1] += p.quota;
+      totals.set(p.school, counts);
+    }
+    return totals;
+  }, [d.plans]);
   const names = fields[group];
   const references: Record<string, { id: string; name: string }[]> = {
     school: d.schools,
@@ -77,10 +94,11 @@ export function Editor({
               ? value
               : Number(value);
     }
-    const next = structuredClone(d);
-    if (group === "rules") Object.assign(next.rules, row);
-    else (next[group] as Row[])[edit!] = row;
-    const valid = schema.safeParse(next);
+    const validator =
+      group === "rules" ? schema.shape.rules : schema.shape[group].element;
+    const valid = validator.safeParse(
+      group === "rules" ? { ...d.rules, ...row } : row,
+    );
     if (!valid.success) {
       warn(
         valid.error.issues
@@ -97,7 +115,14 @@ export function Editor({
       warn("编号重复");
       return;
     }
-    update(valid.data);
+    const next = { ...d };
+    if (group === "rules") next.rules = valid.data as Data["rules"];
+    else {
+      const changed = rows.slice();
+      changed[edit!] = valid.data as Row;
+      Object.assign(next, { [group]: changed });
+    }
+    update(next);
   }
   /** 导入前给出完整校验信息并保留当前持久化数据。 */
   async function load(file?: File) {
@@ -160,6 +185,29 @@ export function Editor({
         <h2>
           {labels[group]} · {rows.length}
         </h2>
+        {group === "rules" && (
+          <button
+            className="push"
+            disabled={!d.students.length || edit !== null}
+            onClick={() =>
+              task(async () => {
+                const G1 = firstTierLine(d.students);
+                if (G1 < d.rules.L)
+                  throw Error("前 10% 分界低于最低控制线，请检查成绩与 L。");
+                if (
+                  confirm(
+                    "按考生总数的 10% 向上取整，分界同分者全部进入第一梯度。将草稿 G1 调整为 " +
+                      G1 +
+                      " 分？",
+                  )
+                )
+                  update({ ...d, rules: { ...d.rules, G1 } });
+              })
+            }
+          >
+            按前 10% 计算 G1
+          </button>
+        )}
         {group !== "rules" && (
           <>
             <input
@@ -181,7 +229,11 @@ export function Editor({
       </div>
       {group === "plans" && (
         <>
-          <p>仅第二批绑定初中。控制线留空时使用全市最低控制线。</p>
+          <p>
+            仅第二批绑定初中。控制线留空时使用全市最低控制线。第三批学校名额分配占
+            50%，设自招计划时自招占 10%，均向下取整。总计划不足 10
+            人的教学样例允许自招 1 人。
+          </p>
           <Table
             head={[
               "高中",
@@ -190,15 +242,11 @@ export function Editor({
               "二批合计 / 应分配",
               "三批",
               "四批",
-              "按比例建议（一 / 二 / 三，含自招）",
+              "按比例建议（一 / 二 / 三）",
             ]}
             rows={d.schools.map((s) => {
-              const totals = [1, 2, 3, 4].map((b) =>
-                d.plans
-                  .filter((p) => p.school === s.id && p.batch === b)
-                  .reduce((n, p) => n + p.quota, 0),
-              );
-              const parts = split(s.total, true);
+              const totals = planTotals.get(s.id) ?? [0, 0, 0, 0];
+              const parts = split(s.total, totals[0] > 0);
               return [
                 s.id + " " + s.name,
                 s.total,
@@ -225,6 +273,7 @@ export function Editor({
         >
           {names.map((k) => {
             const v = rows[edit]?.[k];
+            const reference = references[k];
             const options =
               k === "qualified"
                 ? ["是", "否"]
@@ -232,7 +281,9 @@ export function Editor({
                   ? ["3", "4"]
                   : k === "batch"
                     ? ["1", "2", "3", "4"]
-                    : references[k]?.map((r) => r.id);
+                    : reference && reference.length <= 200
+                      ? reference.map((r) => r.id)
+                      : undefined;
             const required =
               group !== "plans" || !["middle", "line"].includes(k);
             return (
@@ -262,7 +313,16 @@ export function Editor({
                     required={required}
                     name={k}
                     type={
-                      ["name", "id", "choices"].includes(k) ? "text" : "number"
+                      [
+                        "name",
+                        "id",
+                        "choices",
+                        "student",
+                        "school",
+                        "middle",
+                      ].includes(k)
+                        ? "text"
+                        : "number"
                     }
                     defaultValue={String(v ?? "")}
                   />
@@ -277,52 +337,51 @@ export function Editor({
           {error && <div className="alert">{error}</div>}
         </form>
       )}
-      <Table
+      <PagedTable
         key={group + search}
         head={[...names.map((k) => labels[k]), "操作"]}
-        rows={rows.flatMap((row, i) =>
-          Object.values(row).join(" ").includes(search)
-            ? [
-                [
-                  ...names.map((k) =>
-                    typeof row[k] === "boolean"
-                      ? row[k]
-                        ? "是"
-                        : "否"
-                      : Array.isArray(row[k])
-                        ? row[k].join(" → ")
-                        : row[k],
-                  ),
-                  <>
-                    <button
-                      className="link"
-                      onClick={() => {
-                        index(i);
-                        warn("");
-                        window.scrollTo(0, 0);
-                      }}
-                    >
-                      编辑
-                    </button>
-                    {group !== "rules" && (
-                      <button
-                        className="link danger"
-                        onClick={() => {
-                          if (confirm("从草稿删除本条记录？")) {
-                            const next = structuredClone(d);
-                            next[group].splice(i, 1);
-                            update(next);
-                          }
-                        }}
-                      >
-                        删除
-                      </button>
-                    )}
-                  </>,
-                ],
-              ]
-            : [],
-        )}
+        items={indices}
+        renderRow={(i) => {
+          const row = rows[i];
+          return [
+            ...names.map((k) =>
+              typeof row[k] === "boolean"
+                ? row[k]
+                  ? "是"
+                  : "否"
+                : Array.isArray(row[k])
+                  ? row[k].join(" → ")
+                  : row[k],
+            ),
+            <>
+              <button
+                className="link"
+                onClick={() => {
+                  index(i);
+                  warn("");
+                  window.scrollTo(0, 0);
+                }}
+              >
+                编辑
+              </button>
+              {group !== "rules" && (
+                <button
+                  className="link danger"
+                  onClick={() => {
+                    if (confirm("从草稿删除本条记录？")) {
+                      const changed = rows.slice();
+                      changed.splice(i, 1);
+                      const next = { ...d, [group]: changed };
+                      update(next);
+                    }
+                  }}
+                >
+                  删除
+                </button>
+              )}
+            </>,
+          ];
+        }}
       />
     </>
   );

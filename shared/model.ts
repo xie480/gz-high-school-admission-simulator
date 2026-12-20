@@ -109,6 +109,12 @@ export function split(total: number, auto: boolean) {
   const second = Math.floor(total / 2);
   return { first, second, third: total - first - second };
 }
+/** 前 10% 人数向上取整，分界处同分考生全部归入第一梯度。 */
+export function firstTierLine(students: Data["students"]) {
+  if (!students.length) throw new Problem("请先录入考生");
+  const scores = students.map((s) => s.score).sort((a, b) => b - a);
+  return scores[Math.ceil(scores.length / 10) - 1];
+}
 /** 检查结构已知的数据，返回所有关联、唯一性和守恒问题。 */
 export function issues(d: Data) {
   const errors: string[] = [];
@@ -134,6 +140,11 @@ export function issues(d: Data) {
   const middles = new Set(d.middles.map((m) => m.id));
   const schools = new Map(d.schools.map((s) => [s.id, s]));
   const targets = new Set<string>();
+  const schoolBatches = new Set<string>();
+  const totals = new Map<
+    string,
+    { total: number; first: number; second: number }
+  >();
   for (const s of d.students) {
     unique("总分和同分序号", s.score + "/" + s.tie);
     if (!middles.has(s.middle)) errors.push(s.id + " 所属初中不存在");
@@ -142,6 +153,12 @@ export function issues(d: Data) {
     const k = key(p.school, p.batch, p.middle);
     unique("计划目标", k);
     targets.add(k);
+    schoolBatches.add(p.school + "/" + p.batch);
+    const sum = totals.get(p.school) ?? { total: 0, first: 0, second: 0 };
+    sum.total += p.quota;
+    if (p.batch === 1) sum.first += p.quota;
+    if (p.batch === 2) sum.second += p.quota;
+    totals.set(p.school, sum);
     if (schools.get(p.school)?.track !== (p.batch === 4 ? 4 : 3))
       errors.push(p.id + " 高中不存在或批次不符");
     if (p.batch === 2 ? !middles.has(p.middle!) : p.middle !== undefined)
@@ -154,14 +171,26 @@ export function issues(d: Data) {
       errors.push(p.id + " 名额或控制线不合法，统招使用 L");
   }
   for (const s of d.schools) {
-    const plans = d.plans.filter((p) => p.school === s.id);
+    const sum = totals.get(s.id) ?? { total: 0, first: 0, second: 0 };
     if (!targets.has(key(s.id, s.track))) errors.push(s.id + " 缺少统招计划");
-    if (
-      plans.reduce((n, p) => n + p.quota, 0) !== s.total ||
-      plans.filter((p) => p.batch === 2).reduce((n, p) => n + p.quota, 0) !==
-        s.second
-    )
+    if (sum.total !== s.total || sum.second !== s.second)
       errors.push(s.id + " 总计划或二批总额与明细不符");
+    if (s.track === 3) {
+      const expected = split(s.total, targets.has(key(s.id, 1)));
+      // 不足十席的教学样例允许保留一个自招席位，用于演示结转。
+      const oneSeat = s.total > 0 && s.total < 10 && sum.first === 1;
+      if (sum.first !== expected.first && !oneSeat)
+        errors.push(
+          s.id + " 自招应按总计划的 10% 分配，应为 " + expected.first + " 人",
+        );
+      if (sum.second !== expected.second)
+        errors.push(
+          s.id +
+            " 名额分配应按总计划的 50% 分配，应为 " +
+            expected.second +
+            " 人",
+        );
+    }
   }
   for (const q of d.qualifications) {
     unique("同校排名", q.school + "/" + q.rank);
@@ -177,7 +206,7 @@ export function issues(d: Data) {
     if (new Set(p.choices).size !== p.choices.length)
       errors.push(p.student + " 重复志愿");
     for (const school of p.choices)
-      if (!d.plans.some((a) => a.school === school && a.batch === p.batch))
+      if (!schoolBatches.has(school + "/" + p.batch))
         errors.push(p.student + " 志愿无此批次学校 " + school);
   }
   return errors;
