@@ -1,6 +1,6 @@
-# 简化广州中考公办高中录取模拟系统
+<h1 align="center">简化广州中考公办高中录取模拟系统</h1>
 
-简体中文 | [English](README.en.md)
+<p align="center"><strong>简体中文</strong> · <a href="README.en.md">English</a></p>
 
 单机课堂 Demo。全部考生、学校和分数均为虚构样例，不代表真实年份政策。系统不接入报名平台或外部数据服务。
 

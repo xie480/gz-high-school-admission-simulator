@@ -1,6 +1,6 @@
-# Simplified Guangzhou Public High School Admission Simulator
+<h1 align="center">Simplified Guangzhou Public High School Admission Simulator</h1>
 
-[Simplified Chinese](README.md) | English
+<p align="center"><a href="README.md">简体中文</a> · <strong>English</strong></p>
 
 A standalone classroom demo. All applicants, schools, and scores are fictional examples and do not represent policy for any actual year. The system does not connect to registration platforms or external data services.
 
